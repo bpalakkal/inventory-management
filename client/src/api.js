@@ -1,6 +1,6 @@
 import axios from 'axios'
 
-const API_BASE_URL = 'http://localhost:8001/api'
+const API_BASE_URL = 'http://localhost:8002/api'
 
 export const api = {
   async getInventory(filters = {}) {
@@ -101,6 +101,15 @@ export const api = {
 
   async getPurchaseOrderByBacklogItem(backlogItemId) {
     const response = await axios.get(`${API_BASE_URL}/purchase-orders/${backlogItemId}`)
+    return response.data
+  },
+
+  async getRestockRecommendations(budget) {
+    const response = await axios.get(`${API_BASE_URL}/restocking/recommendations?budget=${budget}`)
+    return response.data
+  },
+  async createRestockOrder(budget) {
+    const response = await axios.post(`${API_BASE_URL}/restocking/order`, { budget })
     return response.data
   }
 }

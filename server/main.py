@@ -1,8 +1,11 @@
-from fastapi import FastAPI, HTTPException
+import random
+from datetime import datetime, timedelta
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
 from pydantic import BaseModel
 from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
+from restocking import compute_recommendations
 
 app = FastAPI(title="Factory Inventory Management System")
 
@@ -80,6 +83,7 @@ class Order(BaseModel):
     actual_delivery: Optional[str] = None
     warehouse: Optional[str] = None
     category: Optional[str] = None
+    lead_time_days: Optional[int] = None
 
 class DemandForecast(BaseModel):
     id: str
@@ -89,6 +93,7 @@ class DemandForecast(BaseModel):
     forecasted_demand: int
     trend: str
     period: str
+    unit_cost: Optional[float] = None
 
 class BacklogItem(BaseModel):
     id: str
@@ -119,6 +124,31 @@ class CreatePurchaseOrderRequest(BaseModel):
     unit_cost: float
     expected_delivery_date: str
     notes: Optional[str] = None
+
+class RestockRecommendation(BaseModel):
+    item_sku: str
+    item_name: str
+    current_demand: int
+    forecasted_demand: int
+    trend: str
+    unit_cost: float
+    recommended_quantity: int
+    quantity: int
+    subtotal: float
+    fully_funded: bool
+
+class RestockRecommendationsResponse(BaseModel):
+    budget: float
+    total_cost: float
+    remaining_budget: float
+    recommendations: List[RestockRecommendation]
+
+class RestockOrderRequest(BaseModel):
+    budget: float
+
+class RestockOrderResponse(BaseModel):
+    order: Order
+    recommendations: List[RestockRecommendation]
 
 # API endpoints
 @app.get("/")
@@ -165,6 +195,55 @@ def get_order(order_id: str):
 def get_demand_forecasts():
     """Get demand forecasts"""
     return demand_forecasts
+
+@app.get("/api/restocking/recommendations", response_model=RestockRecommendationsResponse)
+def get_restock_recommendations(budget: float = Query(..., ge=0)):
+    """Get greedy shortfall-based restock recommendations for a given budget"""
+    return compute_recommendations(demand_forecasts, budget)
+
+@app.post("/api/restocking/order", response_model=RestockOrderResponse, status_code=201)
+def create_restock_order(request: RestockOrderRequest):
+    """Place a restocking order: recompute recommendations for the given budget
+    and append a new Submitted order to the in-memory orders list"""
+    if request.budget < 0:
+        raise HTTPException(status_code=400, detail="Budget must be non-negative")
+
+    result = compute_recommendations(demand_forecasts, request.budget)
+    if not result["recommendations"]:
+        raise HTTPException(status_code=400, detail="No items can be recommended for this budget")
+
+    order_datetime = datetime.now()
+    lead_time_days = random.randint(7, 14)
+    expected_delivery = order_datetime + timedelta(days=lead_time_days)
+
+    existing_ids = [int(o["id"]) for o in orders if str(o["id"]).isdigit()]
+    new_id = str((max(existing_ids) if existing_ids else 0) + 1)
+
+    new_order = {
+        "id": new_id,
+        "order_number": f"ORD-{order_datetime.year}-{int(new_id):04d}",
+        "customer": "Internal Restocking Order",
+        "items": [
+            {
+                "sku": r["item_sku"],
+                "name": r["item_name"],
+                "quantity": r["quantity"],
+                "unit_price": r["unit_cost"]
+            }
+            for r in result["recommendations"]
+        ],
+        "status": "Submitted",
+        "order_date": order_datetime.strftime("%Y-%m-%dT%H:%M:%S"),
+        "expected_delivery": expected_delivery.strftime("%Y-%m-%dT%H:%M:%S"),
+        "total_value": result["total_cost"],
+        "actual_delivery": None,
+        "warehouse": None,
+        "category": None,
+        "lead_time_days": lead_time_days
+    }
+
+    orders.append(new_order)
+    return {"order": new_order, "recommendations": result["recommendations"]}
 
 @app.get("/api/backlog", response_model=List[BacklogItem])
 def get_backlog():
@@ -306,4 +385,4 @@ def get_monthly_trends():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8001)
+    uvicorn.run(app, host="0.0.0.0", port=8002)
